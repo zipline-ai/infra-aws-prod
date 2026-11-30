@@ -44,6 +44,18 @@
 {{- if hasKey $existingBootstrapSecretData $bootstrapCredentialsSecretKey -}}
 {{- $bootstrapCredentials = index $existingBootstrapSecretData $bootstrapCredentialsSecretKey -}}
 {{- end -}}
+{{- $tokenBrokerSecret := default dict (default dict $polaris.tokenBroker).secret -}}
+{{- $tokenBrokerSecretName := default "polaris-token-broker" $tokenBrokerSecret.name -}}
+{{- $tokenBrokerSecretKey := default "symmetric-key" $tokenBrokerSecret.key -}}
+{{- $existingTokenBrokerSecret := lookup "v1" "Secret" .Release.Namespace $tokenBrokerSecretName -}}
+{{- $existingTokenBrokerSecretData := dict -}}
+{{- if $existingTokenBrokerSecret -}}
+{{- $existingTokenBrokerSecretData = default dict $existingTokenBrokerSecret.data -}}
+{{- end -}}
+{{- $tokenBrokerKey := randAlphaNum 64 | b64enc -}}
+{{- if hasKey $existingTokenBrokerSecretData $tokenBrokerSecretKey -}}
+{{- $tokenBrokerKey = index $existingTokenBrokerSecretData $tokenBrokerSecretKey -}}
+{{- end -}}
 {{- $databaseName := required "polaris.database.name is required when compute.enabled is true" $polaris.database.name -}}
 {{- $databaseHost := required "database.host is required when compute.enabled is true" .Values.database.host -}}
 {{- $jdbcUrl := printf "jdbc:postgresql://%s/%s%s" $databaseHost $databaseName $polaris.database.jdbcParams -}}
@@ -61,6 +73,21 @@ metadata:
 type: Opaque
 data:
   {{ $bootstrapCredentialsSecretKey }}: {{ $bootstrapCredentials | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $tokenBrokerSecretName | quote }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/resource-policy": keep
+  labels:
+    app: polaris
+    app.kubernetes.io/component: polaris-token-broker
+    {{- include "zipline-orchestration.labels" . | nindent 4 }}
+type: Opaque
+data:
+  {{ $tokenBrokerSecretKey }}: {{ $tokenBrokerKey | quote }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -81,6 +108,7 @@ data:
     polaris.realm-context.type=default
     polaris.realm-context.realms={{ $realm }}
     polaris.realm-context.require-header={{ $polaris.realmContext.requireHeader }}
+    polaris.authentication.token-broker.type=symmetric-key
     {{- range $key, $value := $polaris.extraConfig }}
     {{ $key }}={{ $value }}
     {{- end }}
@@ -529,7 +557,10 @@ metadata:
 spec:
   replicas: {{ $polaris.replicas }}
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: polaris
@@ -551,6 +582,15 @@ spec:
       {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: polaris
+                topologyKey: kubernetes.io/hostname
       securityContext:
         fsGroup: 10001
         seccompProfile:
@@ -611,6 +651,11 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           env:
+            - name: POLARIS_AUTHENTICATION_TOKEN_BROKER_SYMMETRIC_KEY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $tokenBrokerSecretName | quote }}
+                  key: {{ $tokenBrokerSecretKey }}
             - name: QUARKUS_DATASOURCE_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -646,18 +691,24 @@ spec:
             - name: management
               containerPort: {{ $polaris.ports.management }}
               protocol: TCP
+          {{- $liveness := default dict $polaris.livenessProbe }}
           livenessProbe:
             httpGet:
               path: /q/health/live
               port: management
-            initialDelaySeconds: 30
-            periodSeconds: 10
+            initialDelaySeconds: {{ $liveness.initialDelaySeconds | default 30 }}
+            periodSeconds: {{ $liveness.periodSeconds | default 10 }}
+            timeoutSeconds: {{ $liveness.timeoutSeconds | default 5 }}
+            failureThreshold: {{ $liveness.failureThreshold | default 5 }}
+          {{- $readiness := default dict $polaris.readinessProbe }}
           readinessProbe:
             httpGet:
               path: /q/health/ready
               port: management
-            initialDelaySeconds: 10
-            periodSeconds: 5
+            initialDelaySeconds: {{ $readiness.initialDelaySeconds | default 10 }}
+            periodSeconds: {{ $readiness.periodSeconds | default 5 }}
+            timeoutSeconds: {{ $readiness.timeoutSeconds | default 5 }}
+            failureThreshold: {{ $readiness.failureThreshold | default 3 }}
           resources:
 {{- toYaml $polaris.resources | nindent 12 }}
       volumes:
@@ -672,6 +723,23 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: "db-secret-provider"
+{{- if gt (int $polaris.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: polaris-pdb
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: polaris
+    app.kubernetes.io/component: polaris
+    {{- include "zipline-orchestration.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ (default dict $polaris.podDisruptionBudget).minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      app: polaris
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

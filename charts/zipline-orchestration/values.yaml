@@ -171,7 +171,9 @@ polaris:
     pullPolicy: IfNotPresent
   # Polaris images are public; don't inherit the Zipline private image pull secret.
   imagePullSecrets: []
-  replicas: 1
+  replicas: 2
+  podDisruptionBudget:
+    minAvailable: 1
   ports:
     http: 8181
     management: 8182
@@ -190,6 +192,13 @@ polaris:
     clusterIP: None
   realmContext:
     requireHeader: false
+  # Polaris signs OAuth tokens with this key. Its default broker generates keys at startup, so every
+  # restart or redeploy rejects tokens already issued and fails running Spark jobs. The key is generated
+  # once on install, kept across upgrades and uninstalls, and shared by all replicas.
+  tokenBroker:
+    secret:
+      name: "polaris-token-broker"
+      key: "symmetric-key"
   bootstrap:
     image:
       repository: "apache/polaris-admin-tool"
@@ -249,12 +258,23 @@ polaris:
             - TABLE_WRITE_DATA
   extraConfig: {}
   extraEnv: []
+  livenessProbe:
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 5
+  readinessProbe:
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 3
+  # Requests guarantee scheduling capacity and protect kube-dns/spark-operator on shared nodes.
+  # CPU limit is intentionally omitted so traffic bursts are not CFS-throttled into probe failures.
   resources:
     requests:
-      cpu: "500m"
-      memory: "1Gi"
-    limits:
       cpu: "2"
+      memory: "4Gi"
+    limits:
       memory: "4Gi"
 
 # Service account configuration with IRSA
