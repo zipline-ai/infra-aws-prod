@@ -68,6 +68,8 @@ database:
   name: "${db_name}"
 
 polaris:
+  tokenBroker:
+    secretName: "${polaris_token_broker_secret}"
   bootstrap:
     rbac:
       catalog:
