@@ -44,18 +44,8 @@
 {{- if hasKey $existingBootstrapSecretData $bootstrapCredentialsSecretKey -}}
 {{- $bootstrapCredentials = index $existingBootstrapSecretData $bootstrapCredentialsSecretKey -}}
 {{- end -}}
-{{- $tokenBrokerSecret := default dict (default dict $polaris.tokenBroker).secret -}}
-{{- $tokenBrokerSecretName := default "polaris-token-broker" $tokenBrokerSecret.name -}}
-{{- $tokenBrokerSecretKey := default "symmetric-key" $tokenBrokerSecret.key -}}
-{{- $existingTokenBrokerSecret := lookup "v1" "Secret" .Release.Namespace $tokenBrokerSecretName -}}
-{{- $existingTokenBrokerSecretData := dict -}}
-{{- if $existingTokenBrokerSecret -}}
-{{- $existingTokenBrokerSecretData = default dict $existingTokenBrokerSecret.data -}}
-{{- end -}}
-{{- $tokenBrokerKey := randAlphaNum 64 | b64enc -}}
-{{- if hasKey $existingTokenBrokerSecretData $tokenBrokerSecretKey -}}
-{{- $tokenBrokerKey = index $existingTokenBrokerSecretData $tokenBrokerSecretKey -}}
-{{- end -}}
+{{- $tokenBroker := default dict $polaris.tokenBroker -}}
+{{- $tokenBrokerSecretName := required "polaris.tokenBroker.secretName is required" $tokenBroker.secretName -}}
 {{- $databaseName := required "polaris.database.name is required when compute.enabled is true" $polaris.database.name -}}
 {{- $databaseHost := required "database.host is required when compute.enabled is true" .Values.database.host -}}
 {{- $jdbcUrl := printf "jdbc:postgresql://%s/%s%s" $databaseHost $databaseName $polaris.database.jdbcParams -}}
@@ -73,21 +63,6 @@ metadata:
 type: Opaque
 data:
   {{ $bootstrapCredentialsSecretKey }}: {{ $bootstrapCredentials | quote }}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $tokenBrokerSecretName | quote }}
-  namespace: {{ .Release.Namespace }}
-  annotations:
-    "helm.sh/resource-policy": keep
-  labels:
-    app: polaris
-    app.kubernetes.io/component: polaris-token-broker
-    {{- include "zipline-orchestration.labels" . | nindent 4 }}
-type: Opaque
-data:
-  {{ $tokenBrokerSecretKey }}: {{ $tokenBrokerKey | quote }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -108,7 +83,9 @@ data:
     polaris.realm-context.type=default
     polaris.realm-context.realms={{ $realm }}
     polaris.realm-context.require-header={{ $polaris.realmContext.requireHeader }}
-    polaris.authentication.token-broker.type=symmetric-key
+    polaris.authentication.token-broker.type=rsa-key-pair
+    polaris.authentication.token-broker.rsa-key-pair.private-key-file=/etc/polaris/token-broker/private.pem
+    polaris.authentication.token-broker.rsa-key-pair.public-key-file=/etc/polaris/token-broker/public.pem
     {{- range $key, $value := $polaris.extraConfig }}
     {{ $key }}={{ $value }}
     {{- end }}
@@ -582,6 +559,15 @@ spec:
       {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- end }}
+      {{- with $polaris.topologySpread }}
+      topologySpreadConstraints:
+        - topologyKey: {{ .topologyKey | quote }}
+          maxSkew: {{ .maxSkew }}
+          whenUnsatisfiable: {{ .whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              app: polaris
+      {{- end }}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -651,11 +637,6 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           env:
-            - name: POLARIS_AUTHENTICATION_TOKEN_BROKER_SYMMETRIC_KEY_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $tokenBrokerSecretName | quote }}
-                  key: {{ $tokenBrokerSecretKey }}
             - name: QUARKUS_DATASOURCE_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -672,12 +653,21 @@ spec:
               value: {{ .Values.aws.region | quote }}
             - name: AWS_DEFAULT_REGION
               value: {{ .Values.aws.region | quote }}
+            {{- with $polaris.jvm }}
+            {{- if hasKey . "maxMemRatio" }}
+            - name: JAVA_MAX_MEM_RATIO
+              value: {{ .maxMemRatio | quote }}
+            {{- end }}
+            {{- end }}
             {{- with $polaris.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - name: polaris-config
               mountPath: /deployments/config
+              readOnly: true
+            - name: polaris-token-broker
+              mountPath: /etc/polaris/token-broker
               readOnly: true
             - name: tmp
               mountPath: /tmp
@@ -715,6 +705,15 @@ spec:
         - name: polaris-config
           configMap:
             name: polaris-config
+        - name: polaris-token-broker
+          secret:
+            secretName: {{ $tokenBrokerSecretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: "private.pem"
+                path: "private.pem"
+              - key: "public.pem"
+                path: "public.pem"
         - name: tmp
           emptyDir: {}
         - name: secrets-store-inline
@@ -735,7 +734,12 @@ metadata:
     app.kubernetes.io/component: polaris
     {{- include "zipline-orchestration.labels" . | nindent 4 }}
 spec:
-  minAvailable: {{ (default dict $polaris.podDisruptionBudget).minAvailable | default 1 }}
+  {{- $pdb := default dict $polaris.podDisruptionBudget }}
+  {{- if hasKey $pdb "minAvailable" }}
+  minAvailable: {{ $pdb.minAvailable }}
+  {{- else }}
+  maxUnavailable: {{ hasKey $pdb "maxUnavailable" | ternary $pdb.maxUnavailable 1 }}
+  {{- end }}
   selector:
     matchLabels:
       app: polaris

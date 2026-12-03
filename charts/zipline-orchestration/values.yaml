@@ -171,9 +171,21 @@ polaris:
     pullPolicy: IfNotPresent
   # Polaris images are public; don't inherit the Zipline private image pull secret.
   imagePullSecrets: []
-  replicas: 2
+  # Three replicas spread across zones: losing a node or a zone leaves two serving.
+  replicas: 3
+  # At most one replica down at a time for voluntary disruptions. Set minAvailable instead to override;
+  # an explicit 0 is honoured.
   podDisruptionBudget:
-    minAvailable: 1
+    maxUnavailable: 1
+  # Spread replicas across zones. ScheduleAnyway keeps single-zone clusters schedulable.
+  topologySpread:
+    topologyKey: topology.kubernetes.io/zone
+    maxSkew: 1
+    whenUnsatisfiable: ScheduleAnyway
+  # Heap as a percentage of the container memory limit (JAVA_MAX_MEM_RATIO, read by the image's
+  # run-java.sh). The image's own default is 80; 75 leaves room for metaspace, threads and off-heap buffers.
+  jvm:
+    maxMemRatio: 75
   ports:
     http: 8181
     management: 8182
@@ -192,13 +204,12 @@ polaris:
     clusterIP: None
   realmContext:
     requireHeader: false
-  # Polaris signs OAuth tokens with this key. Its default broker generates keys at startup, so every
-  # restart or redeploy rejects tokens already issued and fails running Spark jobs. The key is generated
-  # once on install, kept across upgrades and uninstalls, and shared by all replicas.
+  # Polaris signs OAuth tokens with an RSA key pair mounted from this Kubernetes Secret (keys: private.pem,
+  # PKCS#8; public.pem, X.509 SubjectPublicKeyInfo). orchestration-aws creates it from a Terraform
+  # tls_private_key, so every replica and restart signs and verifies with the same key. Installs without that
+  # module must create the Secret themselves; Polaris needs both files and can't derive one from the other.
   tokenBroker:
-    secret:
-      name: "polaris-token-broker"
-      key: "symmetric-key"
+    secretName: "polaris-token-broker"
   bootstrap:
     image:
       repository: "apache/polaris-admin-tool"
@@ -272,10 +283,10 @@ polaris:
   # CPU limit is intentionally omitted so traffic bursts are not CFS-throttled into probe failures.
   resources:
     requests:
-      cpu: "2"
-      memory: "4Gi"
+      cpu: "4"
+      memory: "8Gi"
     limits:
-      memory: "4Gi"
+      memory: "8Gi"
 
 # Service account configuration with IRSA
 serviceAccount:

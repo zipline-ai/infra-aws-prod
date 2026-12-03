@@ -93,3 +93,23 @@ resource "aws_iam_role_policy" "polaris_storage" {
   role   = aws_iam_role.polaris_storage[0].id
   policy = data.aws_iam_policy_document.polaris_storage[0].json
 }
+
+# Polaris signs OAuth tokens with this RSA key pair. Generated once and kept in Terraform state, so every
+# replica and restart signs and verifies with the same key; Polaris's default broker makes a new key per
+# start, which invalidates tokens already issued. Anyone who can read the state can mint Polaris tokens.
+resource "tls_private_key" "polaris_token_broker" {
+  algorithm = "RSA"
+  rsa_bits  = 4096
+}
+
+resource "kubernetes_secret_v1" "polaris_token_broker" {
+  metadata {
+    name      = "polaris-token-broker"
+    namespace = kubernetes_namespace_v1.zipline_system.metadata[0].name
+  }
+
+  data = {
+    "private.pem" = tls_private_key.polaris_token_broker.private_key_pem_pkcs8
+    "public.pem"  = tls_private_key.polaris_token_broker.public_key_pem
+  }
+}
