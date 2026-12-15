@@ -1,8 +1,9 @@
 name: Apply TF To Canary
+# The canary EKS stack (cluster, hub, RDS) was retired on 2026-12-15.
+# zipline-aws still describes the full stack, so an apply would rebuild it.
+# Run this by hand only, after the config matches what should exist.
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 jobs:
   apply-canary:
