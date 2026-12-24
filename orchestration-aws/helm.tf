@@ -396,6 +396,7 @@ resource "helm_release" "zipline_orchestration" {
 
       polaris_storage_role_arn         = try(aws_iam_role.polaris_storage[0].arn, "")
       polaris_storage_allowed_kms_keys = jsonencode(local.polaris_storage_allowed_kms_keys)
+      polaris_token_broker_secret      = kubernetes_secret_v1.polaris_token_broker.metadata[0].name
 
       irsa_role_arn     = aws_iam_role.orchestration_irsa.arn
       image_pull_secret = kubernetes_secret_v1.docker_hub_creds.metadata[0].name
@@ -483,6 +484,7 @@ resource "helm_release" "zipline_orchestration" {
     helm_release.secrets_store_csi_aws,
     helm_release.aws_load_balancer_controller,
     aws_db_instance.zipline,
+    kubernetes_secret_v1.polaris_token_broker,
     aws_acm_certificate.ui_cert,
     aws_acm_certificate.hub_cert,
     aws_acm_certificate.fetcher_cert,

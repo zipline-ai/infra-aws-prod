@@ -40,7 +40,8 @@ resource "aws_secretsmanager_secret_version" "db_credentials" {
 resource "aws_db_instance" "zipline" {
   identifier        = "${var.name_prefix}-zipline-orch-instance"
   engine            = "postgres"
-  instance_class    = "db.t3.medium"
+  # Not burstable: Polaris and the hub share this instance, and t3 CPU credits run out under sustained load.
+  instance_class    = "db.m7g.large"
   allocated_storage = 20
   db_name           = "execution_info"
   username          = "locker_user"
